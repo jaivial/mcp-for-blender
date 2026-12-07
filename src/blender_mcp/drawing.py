@@ -189,10 +189,13 @@ def _doc_path(doc: str) -> Path:
 
 
 def _load(doc: str) -> dict:
+    global _CANVAS
     p = _doc_path(doc)
     if not p.exists():
         raise ValueError(f"no drawing '{doc}': call draw_new first")
-    return json.loads(p.read_text())
+    d = json.loads(p.read_text())
+    _CANVAS = (d["width"], d["height"])
+    return d
 
 
 def _save(d: dict) -> None:
@@ -216,6 +219,9 @@ def _find(d: dict, sid: str) -> tuple[dict, int]:
     raise ValueError(f"no shape '{sid}'")
 
 
+_CANVAS = (960, 1280)
+
+
 def _norm_shape(s: dict, L: dict) -> dict:
     s = dict(s)
     if "kind" in s and "type" not in s:
@@ -225,6 +231,13 @@ def _norm_shape(s: dict, L: dict) -> dict:
         s["type"] = "svgpath"
     if s.get("fill") in ("none", ""):
         s["fill"] = None
+    if s.get("anchor"):  # shape authored in unit space (0..1) inside a grid cell / cell range
+        x0, y0, x1, y1 = dk.anchor_cell(s.pop("anchor"), *_CANVAS)
+        f = lambda x, y: (x0 + x * (x1 - x0), y0 + y * (y1 - y0))
+        if s["type"] == "ellipse":
+            s["x"], s["y"] = f(s["x"], s["y"]); s["rx"] *= (x1 - x0); s["ry"] *= (y1 - y0)
+        else:
+            s["d"] = dk.map_path(s["d"], f)
     if not s.get("id"):
         L["seq"] = L.get("seq", 0) + 1
         s["id"] = f"{L['name']}.{L['seq']}"
@@ -254,7 +267,8 @@ def _img(a, note: str) -> CallToolResult:
                                                 mimeType="image/png")])
 
 
-def _view(d: dict, get_conn, mode: str, box=None, note: str = "", max_side: int = 900) -> CallToolResult:
+def _view(d: dict, get_conn, mode: str, box=None, note: str = "", max_side: int = 900, grid: bool = False,
+          ids: bool = False) -> CallToolResult:
     t0 = time.time()
     img = dk.load_rgba(_render(d, get_conn))
     ref = d.get("reference")
@@ -268,7 +282,14 @@ def _view(d: dict, get_conn, mode: str, box=None, note: str = "", max_side: int 
         img = dk.overlay_reference(img, ref["path"], ref.get("opacity", 0.4))
     elif mode == "split" and ref:
         img = dk.overlay_reference(img, ref["path"], mode="split")
+    if ids:
+        img = dk.overlay_ids(img, [(sh["id"], dk.shape_bbox(sh)) for L in d["layers"] if L.get("visible", True)
+                                   for sh in L["shapes"]])
+    if grid:
+        img = dk.overlay_grid(img)
     if box:
+        if isinstance(box, str):
+            box = dk.anchor_cell(box, d["width"], d["height"])
         img, used = dk.crop_zoom(img, box, max_side=max_side)
         info["crop"] = used
     elif max(img.shape[:2]) > max_side:
@@ -322,7 +343,8 @@ def register(mcp, get_conn) -> None:
     @mcp.tool()
     def draw_shapes(doc: str, layer: str, shapes: list[dict], replace: bool = False, view: str = "zoom") -> CallToolResult:
         """Add shapes to a layer (painter's order inside the layer) and SEE the result.
-        Shape: {"id"?, "type":"svgpath","d":"M x y L .. C .. Q .. Z", "fill"?, "stroke"?, "stroke_width"?, "taper"?}
+        Shape: {"id"?, "type":"svgpath","d":"M x y L .. C .. Q .. Z", "fill"?, "stroke"?, "stroke_width"?, "taper"?,
+        "anchor"?: "B3" | "B3:C4"} - with anchor, coordinates are 0..1 inside that grid cell/range.
         or {"type":"ellipse","x","y","rx","ry","rotation"?, ...}. Each shape's ink is drawn right after its own
         fill, so later shapes hide earlier lines. view: zoom (crop on the new shapes, reference onion if set) |
         full | onion | diff | none."""
@@ -372,11 +394,14 @@ def register(mcp, get_conn) -> None:
         return "deleted " + ", ".join(ids)
 
     @mcp.tool()
-    def draw_view(doc: str, mode: str = "full", box: list[float] | None = None, max_side: int = 900) -> CallToolResult:
+    def draw_view(doc: str, mode: str = "full", box: list[float] | str | None = None, max_side: int = 900,
+                  grid: bool = False, ids: bool = False) -> CallToolResult:
         """Look at the drawing. mode: full | onion (reference blended over) | split (left drawing, right
         reference) | diff (heat-map vs reference + similarity score + the 5 worst grid cells to fix next).
-        box=[x0,y0,x1,y1] crops and zooms."""
-        return _view(_load(doc), get_conn, mode, box, max_side=max_side)
+        box=[x0,y0,x1,y1] or an anchor cell/range like "B2:C4" crops and zooms. grid=true overlays the 6x8 anchor
+        grid (A1..H6) so placement and critique can be said by cell; ids=true tags every shape with its id and box
+        (review image and program together)."""
+        return _view(_load(doc), get_conn, mode, box, max_side=max_side, grid=grid, ids=ids)
 
     @mcp.tool()
     def draw_list(doc: str) -> str:
