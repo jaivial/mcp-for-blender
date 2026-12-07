@@ -2728,6 +2728,8 @@ mcp._mcp_server.list_tools()(_list_tools_for_client)
 
 from . import drawing as _drawing  # fork: 2D drawing tools with eyes
 _drawing.register(mcp, get_blender_connection)
+from . import figure3d as _figure3d  # fork: 3D proxy figures (skeleton -> toon + line art)
+_figure3d.register(mcp, get_blender_connection)
 
 
 def main():
