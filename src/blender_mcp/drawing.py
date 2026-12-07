@@ -78,7 +78,13 @@ def run(doc, out_path):
     for m in list(bpy.data.materials):
         if m.users == 0: bpy.data.materials.remove(m)
     sc = bpy.context.scene
-    sc.render.engine = 'BLENDER_EEVEE'; sc.render.resolution_x, sc.render.resolution_y = W, H
+    # Workbench + flat lighting + material colour: exact flat fills, no shader compilation (fast even on
+    # software GL under Xvfb, where EEVEE takes minutes per frame).
+    sc.render.engine = 'BLENDER_WORKBENCH'; sc.render.resolution_x, sc.render.resolution_y = W, H
+    sh = sc.display.shading; sh.light = 'FLAT'; sh.color_type = 'MATERIAL'
+    sh.show_shadows = False; sh.show_cavity = False; sh.show_object_outline = False; sh.show_specular_highlight = False
+    try: sc.display.render_aa = '16'
+    except Exception: pass
     sc.render.resolution_percentage = 100; sc.render.film_transparent = True
     try: sc.view_settings.view_transform = 'Standard'; sc.view_settings.look = 'None'
     except Exception: pass
@@ -89,9 +95,8 @@ def run(doc, out_path):
     mats = {}
     def emission(col):
         if col in mats: return mats[col]
-        m = bpy.data.materials.new('fill' + col); m.use_nodes = True; nt = m.node_tree; nt.nodes.clear()
-        e = nt.nodes.new('ShaderNodeEmission'); e.inputs['Color'].default_value = (*lin(col), 1)
-        o = nt.nodes.new('ShaderNodeOutputMaterial'); nt.links.new(e.outputs[0], o.inputs[0]); mats[col] = m
+        m = bpy.data.materials.get('fill' + col) or bpy.data.materials.new('fill' + col)
+        m.diffuse_color = (*lin(col), 1); mats[col] = m
         return m
     layers = [L for L in doc['layers'] if L.get('visible', True)]
     bgL = {'name': '__bg', 'blend': 'normal', 'opacity': 1, 'clip': None,
@@ -113,18 +118,35 @@ def run(doc, out_path):
                     bm.to_mesh(me); bm.free(); ob = bpy.data.objects.new(me.name, me); coll.objects.link(ob)
                     me.materials.append(emission(s['fill']))
             if s.get('stroke') and s.get('stroke_width', 0) > 0 and g:
-                gp = bpy.data.grease_pencils.new(s['id'] + '_ink'); ob = bpy.data.objects.new(gp.name, gp)
-                coll.objects.link(ob); ob.location = (0, depth - 0.0004, 0)
-                m = bpy.data.materials.new(gp.name); bpy.data.materials.create_gpencil_data(m)
-                m.grease_pencil.color = (*lin(s['stroke']), 1); m.grease_pencil.show_fill = False; gp.materials.append(m)
-                lay = gp.layers.new('Ink', set_active=True); lay.use_lights = False; dr = lay.frames.new(1).drawing
-                dr.add_strokes([len(p[0]) for p in g]); taper = s.get('taper', 0.6)
-                for st, (pts, closed) in zip(dr.strokes, g):
-                    st.cyclic = closed or bool(s.get('fill')); n = len(pts)
+                # ink = tapered ribbon mesh just in front of its own fill (depth-tested like the fills, so later
+                # shapes hide earlier lines; Grease Pencil ignores mesh depth in Workbench)
+                taper = s.get('taper', 0.6); verts = []; faces = []
+                for pts, closed in g:
+                    closed = closed or bool(s.get('fill'))
+                    if closed and pts[0] != pts[-1]: pts = pts + [pts[0]]
+                    n = len(pts)
+                    if n < 2: continue
+                    base = len(verts)
                     for k, (x, y) in enumerate(pts):
-                        p = st.points[k]; p.position = (x*S, 0, -y*S)
-                        t = 1.0 if (st.cyclic or not taper) else max(0.15, math.sin(math.pi*(k+0.5)/n) ** taper)
-                        p.radius = s['stroke_width']/2*S*t; p.opacity = 1.0
+                        px, py = pts[max(k - 1, 0)]; nx_, ny_ = pts[min(k + 1, n - 1)]
+                        tx, ty = nx_ - px, ny_ - py; L = math.hypot(tx, ty) or 1.0
+                        t = 1.0 if (closed or not taper) else max(0.15, math.sin(math.pi * (k + 0.5) / n) ** taper)
+                        r = s['stroke_width'] / 2 * t; ox, oy = -ty / L * r, tx / L * r
+                        yd = depth - 0.0004
+                        verts += [((x + ox) * S, yd, -(y + oy) * S), ((x - ox) * S, yd, -(y - oy) * S)]
+                    for k in range(n - 1):
+                        i0 = base + 2 * k; faces.append((i0, i0 + 1, i0 + 3, i0 + 2))
+                    # round caps / joints: small discs at the ends of open lines
+                    if not closed:
+                        for (x, y), kk in ((pts[0], 0), (pts[-1], n - 1)):
+                            r = s['stroke_width'] / 2 * (1.0 if not taper else 0.15); c0 = len(verts)
+                            verts.append((x * S, depth - 0.0004, -y * S))
+                            for j in range(8):
+                                a_ = 2 * math.pi * j / 8; verts.append(((x + math.cos(a_) * r) * S, depth - 0.0004, -(y + math.sin(a_) * r) * S))
+                            for j in range(8): faces.append((c0, c0 + 1 + j, c0 + 1 + (j + 1) % 8))
+                if faces:
+                    me = bpy.data.meshes.new(s['id'] + '_ink'); me.from_pydata(verts, [], faces)
+                    ob = bpy.data.objects.new(me.name, me); coll.objects.link(ob); me.materials.append(emission(s['stroke']))
     vls = []
     for i, L in enumerate(layers):
         vl = sc.view_layers[0] if i == 0 else sc.view_layers.new('L_' + L['name'])
@@ -213,7 +235,7 @@ def _render(d: dict, get_conn) -> Path:
     """Render the document in Blender unless the cached render is current."""
     out = WORK / "renders" / f"{d['name']}.png"
     key = hashlib.sha1(json.dumps({k: d[k] for k in ("width", "height", "background", "layers")},
-                                  sort_keys=True).encode()).hexdigest()
+                                  sort_keys=True).encode() + ENGINE.encode()).hexdigest()
     stamp = out.with_suffix(".key")
     if out.exists() and stamp.exists() and stamp.read_text() == key:
         return out
