@@ -2726,6 +2726,10 @@ mcp._mcp_server.list_tools()(_list_tools_for_client)
 
 # Main execution
 
+from . import drawing as _drawing  # fork: 2D drawing tools with eyes
+_drawing.register(mcp, get_blender_connection)
+
+
 def main():
     """Run the MCP server, or addon install CLI subcommands."""
     global CLI_HOST, CLI_PORT
