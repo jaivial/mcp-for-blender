@@ -35,7 +35,7 @@ def lin(h):
 
 def toon_matcap(path, shadow=0.70, terminator=0.18):
     if not os.path.exists(path):
-        N = 256; ys, xs = np.mgrid[0:N, 0:N]; nx = (xs + .5) / N * 2 - 1; ny = (ys + .5) / N * 2 - 1
+        N = 512; ys, xs = np.mgrid[0:N, 0:N]; nx = (xs + .5) / N * 2 - 1; ny = (ys + .5) / N * 2 - 1
         r = nx * nx + ny * ny; nz = np.sqrt(np.clip(1 - r, 0, 1)); L = np.array([-0.45, 0.55, 0.70]); L /= np.linalg.norm(L)
         d = nx * L[0] + ny * L[1] + nz * L[2]; v = np.where(d > terminator, 1.0, shadow); v = np.where(r > 1, 1.0, v)
         img = np.dstack([v, v, v, np.ones_like(v)]).astype(np.float32)
@@ -63,7 +63,7 @@ def skin_chain(name, pts, radii, color, edges=None, parent=None, subdiv=2):
     for a, b in (edges or [(i, i + 1) for i in range(len(pts) - 1)]): bm.edges.new((vs[a], vs[b]))
     bm.to_mesh(me); bm.free()
     ob = link(bpy.data.objects.new(name, me), parent)
-    ob.modifiers.new('Skin', 'SKIN')
+    sk = ob.modifiers.new('Skin', 'SKIN'); sk.use_smooth_shade = True
     if not len(me.skin_vertices): me.skin_vertices.new()
     sv = me.skin_vertices[0].data
     for i, r in enumerate(radii):
@@ -117,12 +117,13 @@ def build_human(S):
     chin_z = B
     rib = UP(0, 0.03 * k, 0.80 * B)
     # pelvis block in the trousers colour (hips), shirt from the hips up
-    ellipsoid('pelvis', pelvis + Vector((0, 0, 0.0)), (hw * 0.95, 0.38 * k * build, 0.075 * B), bottom, root)
+    ellipsoid('pelvis', pelvis + Vector((0, 0, 0.01 * B)), (hw * 0.82, 0.36 * k * build, 0.07 * B), bottom, root)
     skin_chain('torso', [pelvis + Vector((0, 0, 0.03 * B)), pelvis + Vector((0, 0, 0.07 * B)), waist, rib, chest, neck0],
                [(hw * 0.98, 0.39 * k * build), (hw * 0.90, 0.37 * k * build), (0.44 * k * build, 0.31 * k * build),
-                (0.55 * k * build, 0.36 * k * build), (sw * 0.70, 0.36 * k * build), (0.2 * k, 0.18 * k)], top, parent=root, subdiv=3)
+                (0.55 * k * build, 0.36 * k * build), (sw * 0.80, 0.37 * k * build), (0.22 * k, 0.2 * k)], top, parent=root, subdiv=3)
     for s_ in (-1, 1):  # clavicle/trapezius: neck base to shoulder, gives the shoulder line
-        skin_chain(f'clav{s_}', [UP(0, 0, 0.955 * B), UP(s_ * sw * 0.80, 0.02, 0.935 * B)], [0.17 * k * build, 0.19 * k * build], top, parent=root, subdiv=3)
+        skin_chain(f'clav{s_}', [UP(0, 0, 0.965 * B), UP(s_ * sw * 0.78, 0.02, 0.915 * B)], [0.16 * k * build, 0.2 * k * build], top, parent=root, subdiv=3)
+        ellipsoid(f'deltoid{s_}', UP(s_ * sw * 0.80, 0.02, 0.905 * B), (0.24 * k * build, 0.23 * k * build, 0.25 * k * build), top, root)
     neck_top = UP(0, 0.02, chin_z + 0.05)
     skin_chain('neck', [neck0, neck_top], [0.19 * k ** .5, 0.17 * k ** .5], skin, parent=root)
     # head pivot at the top of the neck: cranium + jaw (Loomis ball and jaw), eyes, hair
@@ -164,11 +165,13 @@ def build_human(S):
             skin_chain(f'bang{j}', [base, mid, tip], [0.085, 0.06, 0.01], hair_c, parent=hp, subdiv=2)
     # arms: upper (sleeve), forearm, hand mitten with thumb
     for s, nm in ((-1, 'R'), (1, 'L')):  # the figure faces -Y (the camera): its right side is -X
-        sh = UP(s * sw * 0.80, 0.02, 0.925 * B)
+        sh = UP(s * sw * 0.82, 0.02, 0.895 * B)
         A = P.get('arm' + nm, {})
         ud = up_rot @ limb_dir(s, A.get('abduct', 12), A.get('flex', 0))
         el = sh + ud * 1.45 * k
-        fd = rot_toward(ud, up_rot @ Vector((0, -1, 0.3)).normalized(), A.get('elbow', 10))
+        ed = {'forward': Vector((0, -1, 0.3)), 'up': Vector((0, -0.25, 1)), 'in': Vector((-s, -0.3, 0.1)),
+              'out': Vector((s, -0.3, 0.1)), 'back': Vector((0, 1, 0.2))}[A.get('elbow_dir', 'forward')]
+        fd = rot_toward(ud, up_rot @ ed.normalized(), A.get('elbow', 10))
         wr = el + fd * 1.25 * k
         sleeve = S.get('sleeves', 'long')
         arm_r = [0.21 * k * build, 0.155 * k * build, 0.11 * k]
@@ -177,22 +180,23 @@ def build_human(S):
             mid = sh + (el - sh) * 0.55
             skin_chain('sleeve' + nm, [sh, mid], [arm_r[0] * 1.12, arm_r[0] * 1.05], top, parent=root)
         hd = rot_toward(fd, up_rot @ Vector((0, -1, 0)), A.get('wrist', 0))
-        hand_tip = wr + hd * 0.78 * k  # hand length ~ face length (chin to hairline)
-        skin_chain('hand' + nm, [wr - hd * 0.06 * k, wr + hd * 0.38 * k, hand_tip], [(0.11 * k, 0.06 * k), (0.135 * k, 0.06 * k), (0.095 * k, 0.05 * k)], skin, parent=root)
+        hs = S.get('hand', 1.15)
+        hand_tip = wr + hd * 0.78 * k * hs  # hand length ~ face length (chin to hairline)
+        skin_chain('hand' + nm, [wr - hd * 0.06 * k, wr + hd * 0.38 * k * hs, hand_tip], [(0.11 * k * hs, 0.06 * k), (0.135 * k * hs, 0.06 * k), (0.095 * k * hs, 0.05 * k)], skin, parent=root)
         tdir = (hd + up_rot @ Vector((s * 0.0, -0.8, 0)) + Vector((-s * 0.5, 0, 0))).normalized()
         skin_chain('thumb' + nm, [wr + hd * 0.14 * k, wr + hd * 0.14 * k + tdir * 0.34 * k], [0.05 * k, 0.04 * k], skin, parent=root)
     # legs
     for s, nm in ((-1, 'R'), (1, 'L')):  # the figure faces -Y (the camera): its right side is -X
-        hip = pelvis + Vector((s * hw * 0.50, 0, -0.02 * B))
+        hip = pelvis + Vector((s * hw * 0.48, 0, -0.02 * B))
         Lg = P.get('leg' + nm, {})
         td = limb_dir(s, Lg.get('abduct', 4), Lg.get('flex', 0))
         kn = hip + td * 1.95 * k
         sd = rot_toward(td, Vector((0, 1, 0)), Lg.get('knee', 0))
         an = kn + sd * 1.85 * k
         skin_chain('leg' + nm, [hip, hip + (kn - hip) * 0.45, kn, kn + (an - kn) * 0.35, an],
-                   [0.33 * k * build, 0.28 * k * build, 0.19 * k * build, 0.19 * k * build, 0.125 * k], bottom, parent=root, subdiv=3)
-        fdir = (Vector((s * 0.15, -1, 0)) + Vector((0, 0, -0.15))).normalized()
-        skin_chain('foot' + nm, [an, an + fdir * 0.85 * k], [(0.12 * k, 0.1 * k), (0.11 * k, 0.07 * k)], shoes, parent=root)
+                   [0.35 * k * build, 0.30 * k * build, 0.21 * k * build, 0.20 * k * build, 0.135 * k], bottom, parent=root, subdiv=3)
+        fdir = (Vector((s * 0.12, -1, 0)) + Vector((0, 0, -0.2))).normalized()
+        skin_chain('foot' + nm, [an, an + fdir * 0.95 * k], [(0.14 * k, 0.11 * k), (0.13 * k, 0.08 * k)], shoes, parent=root)
     return root
 
 def build_quadruped(S):
@@ -211,11 +215,18 @@ def build_quadruped(S):
     hp.rotation_euler = Euler((math.radians(P.get('head_roll', 0)), math.radians(-P.get('head_pitch', 0)), math.radians(P.get('head_yaw', 0))))
     ellipsoid('skull', (-0.08, 0, 0.12), (head * 0.62, head * 0.55, head * 0.55), fur, hp)
     mz = S.get('muzzle', 0.45)
-    ellipsoid('muzzle', (-head * 0.62 - mz * 0.3, 0, 0.0), (mz * 0.55, head * 0.34, head * 0.3), belly, hp)
-    ellipsoid('nose', (-head * 0.62 - mz * 0.8, 0, 0.06), (0.07, 0.09, 0.06), dark, hp)
+    # tapered snout: skull front -> nose tip (Skin chain), lighter lower jaw/cheeks
+    nose_x = -head * 0.55 - mz
+    skin_chain('snout', [(-head * 0.35, 0, 0.05), (-head * 0.55 - mz * 0.5, 0, 0.0), (nose_x, 0, -0.02)],
+               [(head * 0.38, head * 0.34), (head * 0.22, head * 0.2), (0.06, 0.06)], fur, parent=hp, subdiv=3)
+    ellipsoid('cheeks', (-head * 0.4, 0, -head * 0.22), (head * 0.45, head * 0.46, head * 0.22), belly, hp)
+    ellipsoid('nose', (nose_x - 0.02, 0, 0.0), (0.07, 0.075, 0.06), dark, hp)
     for s in (-1, 1):
-        ellipsoid(f'eye{s}', (-head * 0.45, s * head * 0.32, 0.2), (0.06, 0.04, 0.075), '#1a1410', hp)
-        ellipsoid(f'shine{s}', (-head * 0.5, s * head * 0.345, 0.23), (0.018, 0.012, 0.018), '#ffffff', hp)
+        sc_, sr = Vector((-0.08, 0, 0.12)), Vector((head * 0.62, head * 0.55, head * 0.55))   # skull centre / radii
+        dv = Vector((-0.72, s * 0.5, 0.42)).normalized()
+        ep = sc_ + Vector((dv.x * sr.x, dv.y * sr.y, dv.z * sr.z)) * 0.97
+        ellipsoid(f'eye{s}', ep, (0.045, 0.06, 0.075), '#1a1410', hp, rot=(0, 0, s * 0.6))
+        ellipsoid(f'shine{s}', ep + Vector((-0.03, s * 0.02, 0.03)), (0.016, 0.018, 0.018), '#ffffff', hp)
         ears = S.get('ears', 'pointy')
         if ears == 'pointy':
             cone(f'ear{s}', (0.02, s * head * 0.28, head * 0.45), (0.12, s * head * 0.42, head * 1.05), head * 0.2, fur, hp)
@@ -232,11 +243,20 @@ def build_quadruped(S):
             bend = Lg.get('bend', 15) * (1 if front else -1)
             d2 = Matrix.Rotation(math.radians(bend), 3, 'Y') @ d1
             j2 = j1 + d2 * legL * 0.45
-            skin_chain('leg' + key, [top, j1, j2], [0.2 * bulk, 0.12, 0.1], fur, parent=root)
+            if not front:  # haunch
+                ellipsoid('haunch' + key, top + Vector((0.05, 0, 0.05)), (0.36 * bulk, 0.2 * bulk, 0.4 * bulk), fur, root)
+            else:          # shoulder blade
+                ellipsoid('shoulder' + key, top + Vector((0, 0, 0.08)), (0.26 * bulk, 0.17 * bulk, 0.33 * bulk), fur, root)
+            skin_chain('leg' + key, [top, j1, j2], [0.2 * bulk, 0.13, 0.11], fur, parent=root, subdiv=3)
             skin_chain('paw' + key, [j2, j2 + Vector((-0.16, 0, -0.05))], [0.11, 0.1], belly if S.get('socks') else fur, parent=root)
     tl = S.get('tail', 1.0); tu = math.radians(P.get('tail_up', 30))
     t1 = hips + Vector((0.3, 0, 0.05)); t2 = t1 + Vector((math.cos(tu) * tl * 0.5, 0, math.sin(tu) * tl * 0.5)); t3 = t2 + Vector((math.cos(tu + 0.5) * tl * 0.5, 0, math.sin(tu + 0.5) * tl * 0.5))
-    skin_chain('tail', [t1, t2, t3], [0.12, 0.1, 0.05 if not S.get('bushy') else 0.16], fur, parent=root)
+    if S.get('bushy'):  # brush tail: thin root, full middle, white tip
+        t4 = t3 + (t3 - t2).normalized() * tl * 0.22
+        skin_chain('tail', [t1, t2, t3], [0.1, 0.24, 0.2], fur, parent=root, subdiv=3)
+        skin_chain('tailtip', [t3 - (t3 - t2) * 0.15, t4], [0.18, 0.03], belly, parent=root, subdiv=3)
+    else:
+        skin_chain('tail', [t1, t2, t3], [0.12, 0.1, 0.05], fur, parent=root)
     return root
 
 def run(S, out_path, matcap_path):
@@ -253,20 +273,21 @@ def run(S, out_path, matcap_path):
     sc.render.engine = 'BLENDER_WORKBENCH'
     sh = sc.display.shading; sh.light = 'MATCAP'; sh.studio_light = toon_matcap(matcap_path, S.get('shadow', 0.72)); sh.color_type = 'MATERIAL'
     sh.show_cavity = False; sh.show_shadows = False; sh.show_object_outline = False; sh.show_specular_highlight = False
-    try: sc.display.render_aa = '16'
+    try: sc.display.render_aa = '32'
     except Exception: pass
     try: sc.view_settings.view_transform = 'Standard'; sc.view_settings.look = 'None'
     except Exception: pass
     if not sc.world: sc.world = bpy.data.worlds.new('W')
     sc.world.color = lin(S.get('bg', '#e8eef0'))
-    sc.render.film_transparent = False
+    sc.render.film_transparent = bool(S.get('transparent', False))
+    sc.render.image_settings.color_mode = 'RGBA'
     W, Hh = S.get('size', [768, 1024]); sc.render.resolution_x, sc.render.resolution_y = W, Hh; sc.render.resolution_percentage = 100
     # camera: orbit around the figure, ortho, auto-framed to its bounding box
     pts = [ob.matrix_world @ Vector(c) for ob in COLL.objects if ob.type == 'MESH' for c in ob.bound_box]
     lo = Vector((min(p.x for p in pts), min(p.y for p in pts), min(p.z for p in pts)))
     hi = Vector((max(p.x for p in pts), max(p.y for p in pts), max(p.z for p in pts)))
     ctr = (lo + hi) / 2
-    V = S.get('view', {}); yaw = math.radians(V.get('yaw', 30 if S.get('kind') != 'quadruped' else 70)); pitch = math.radians(V.get('pitch', 5))
+    V = S.get('view', {}); yaw = math.radians(V.get('yaw', 30 if S.get('kind') != 'quadruped' else -40)); pitch = math.radians(V.get('pitch', 5))
     fr = V.get('frame', 'full')
     if fr == 'bust' and S.get('kind') != 'quadruped':
         hz = max(p.z for p in pts); span = (hz - lo.z) * 0.42; ctr.z = hz - span * 0.47
@@ -292,6 +313,23 @@ def run(S, out_path, matcap_path):
         mod.crease_threshold = math.radians(140)
         for a, v in (('use_contour', True), ('use_crease', False), ('use_material', True), ('use_intersection', False)):
             if hasattr(mod, a): setattr(mod, a, v)
+    if S.get('ink_only') and lw:  # line pass alone: bake the Line Art strokes, then hide the meshes
+        bpy.context.view_layer.update()
+        dg = bpy.context.evaluated_depsgraph_get(); ev = ob.evaluated_get(dg)
+        baked = bpy.data.grease_pencils.new('InkBaked'); bob = bpy.data.objects.new('InkBaked', baked); sc.collection.objects.link(bob)
+        baked.materials.append(m)
+        bl = baked.layers.new('Lines', set_active=True); bd = bl.frames.new(1).drawing
+        src = ev.data.layers[0].current_frame().drawing
+        strokes = list(src.strokes)
+        if strokes:
+            bd.add_strokes([len(st.points) for st in strokes])
+            for a, b_ in zip(strokes, bd.strokes):
+                b_.material_index = 0
+                for i, p in enumerate(a.points):
+                    b_.points[i].position = p.position; b_.points[i].radius = p.radius; b_.points[i].opacity = 1.0
+        bpy.data.objects.remove(ob)
+        for o in COLL.objects: o.hide_render = True
+        sc.render.film_transparent = True
     sc.render.image_settings.file_format = 'PNG'; sc.render.filepath = out_path
     bpy.ops.render.render(write_still=True)
     # measured proportions (for the anatomy check)
@@ -332,19 +370,19 @@ def register(mcp, get_conn) -> None:
             hair {style "short"|"none", locks, length, droop, bangs, seed},
             colors {skin, top, bottom, shoes, hair, eyes, mouth},
             pose {lean, twist, head_yaw, head_pitch, head_roll, mouth_w, mouth_open, brow,
-                  armR/armL {abduct (0 down, 90 T-pose), flex (forward), elbow, wrist},
+                  armR/armL {abduct (0 down, 90 T-pose), flex (forward), elbow, elbow_dir forward|up|in|out|back, wrist}, hand (size),
                   legR/legL {abduct, flex (forward), knee}}
           quadruped: body, legs, neck, head, muzzle, bulk (sizes), ears "pointy"|"floppy", tail, bushy, socks,
             colors {fur, belly, dark}, pose {neck_raise, head_yaw, head_pitch, tail_up,
                   frontL/frontR/hindL/hindR {swing, bend}}
           view {yaw (deg, 0 = front, 90 = side), pitch, frame "full"|"bust"}, size [w, h], line (ink px, 0 off),
-          ink, bg, shadow (0..1 shade tone)
+          ink, bg, transparent (alpha background for compositing/tracing), ink_only (render only the Line Art lines, transparent), shadow (0..1 shade tone)
         Returns the render (optionally with the A1..H6 anchor grid) plus measured proportions.
         Use it as the anatomy-correct base for a drawing: trace it (draw_trace / trace_to_layer) or paint over it."""
         WORK.mkdir(parents=True, exist_ok=True)
         out = Path(path).expanduser() if path else WORK / "renders" / f"figure_{int(time.time() * 1000)}.png"
         out.parent.mkdir(parents=True, exist_ok=True)
-        code = ENGINE + f"\nrun(json.loads({json.dumps(json.dumps(spec))}), {str(out)!r}, {str(WORK / 'toon2.png')!r})\n"
+        code = ENGINE + f"\nrun(json.loads({json.dumps(json.dumps(spec))}), {str(out)!r}, {str(WORK / 'toon512.png')!r})\n"
         t0 = time.time()
         res = get_conn().send_command("execute_code", {"code": code})
         txt = str(res.get("result", ""))
@@ -370,7 +408,7 @@ def register(mcp, get_conn) -> None:
                 cur = cur.setdefault(kk, {})
             cur[keys[-1]] = v
             out = WORK / "renders" / f"variant_{int(time.time() * 1000)}.png"
-            code = ENGINE + f"\nrun(json.loads({json.dumps(json.dumps(sp))}), {str(out)!r}, {str(WORK / 'toon2.png')!r})\n"
+            code = ENGINE + f"\nrun(json.loads({json.dumps(json.dumps(sp))}), {str(out)!r}, {str(WORK / 'toon512.png')!r})\n"
             res = get_conn().send_command("execute_code", {"code": code})
             if "FIG_OK" not in str(res.get("result", "")):
                 raise RuntimeError(f"variant {v} failed: {res}")
